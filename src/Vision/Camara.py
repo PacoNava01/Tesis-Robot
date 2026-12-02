@@ -14,7 +14,7 @@ y las almacena en un directorio específico.
 # Configuración y constantes
 INTERVALO_SEGUNDOS = 2.5  # Tiempo entre cada captura automática
 RUTA_DESTINO = Path(
-    "/home/pacon/Tesis-Robot/scr/Vision/data_calib/Red_color_photos"
+    "/home/pacon/Tesis-Robot/src/Vision/data_calib/Red_color_photos"
 )
 
 

@@ -13,7 +13,8 @@ sudo apt install -y \
     python3-opencv \
     python3-gpiozero \
     python3-lgpio \
-    python3-numpy 
+    python3-numpy \
+    tree
 
 echo " Creando entorno virtual .pacon..."
 if [ -d ".pacon" ]; then

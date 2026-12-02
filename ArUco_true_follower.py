@@ -31,12 +31,12 @@ from PyQt5.QtCore import QTimer, Qt
 import pyqtgraph as pg
 
 # Librerías para tareas de CV
-from scr.Vision import Apply_cam_calib, Camara
+from src.Vision import Apply_cam_calib, Camara
 
 # Librerías para tareas de hardware
-from scr.Hardware import Motores_DC_correct
-from scr.Hardware import MG966R_control as MG_servo
-from scr.Hardware.PID_camera import PID
+from src.Hardware import Motores_DC_correct
+from src.Hardware import MG966R_control as MG_servo
+from src.Hardware.PID_camera import PID
 
 
 @dataclass

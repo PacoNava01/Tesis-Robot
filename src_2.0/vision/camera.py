@@ -97,7 +97,7 @@ def corregir_frame(frame: np.ndarray,camera_matrix: np.ndarray,dist_coeffs: np.n
 
     frame_corregido = cv2.undistort(frame_rotado,camera_matrix,dist_coeffs,None,camera_matrix)
 
-    return frame__corregido
+    return frame_corregido
 
 
 # ============================================================================

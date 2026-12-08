@@ -19,7 +19,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from camera import init_camera
+from camera import init_camera,corregir_frame
 from calibration import (load_calibration,undistort_frame)
 from segmentation import (RED,GREEN,BLUE,segment_multiple_colors)
 from distance_estimation import (PinholeModel,estimate_distance_pinhole)
@@ -29,9 +29,7 @@ from distance_estimation import (PinholeModel,estimate_distance_pinhole)
 # Configuración
 # ============================================================================
 
-CALIBRATION_FILE = Path(
-    "/home/pacon/Tesis-Robot/src/Vision/data_calib/"
-    "raspberry_pi_hq_calibration.json")
+CALIBRATION_FILE = Path("/home/pacon/Tesis-Robot/data/RaspcamHQ_calib.json")
 
 COLORS_TO_DETECT = [RED,GREEN,BLUE]
 
@@ -98,14 +96,13 @@ def main():
 
     try:
         while True:
-            frame = camera.capture_array()
+            frame = cv2.rotate(camera.capture_array(), cv2.ROTATE_180)
             if frame is None:
                 break
-
             # -------------------------------------------------------------
             # Corrección geométrica
             # -------------------------------------------------------------
-
+            
             frame_corrected = undistort_frame(frame,camera_matrix,dist_coeffs)
 
             # -------------------------------------------------------------
@@ -148,12 +145,11 @@ def main():
             for color_name, mask in masks.items():
 
                 mask_bgr = cv2.cvtColor(mask,cv2.COLOR_GRAY2BGR)
-
-              cv2.putText(mask_bgr,color_name,(10, 30),
+                
+                cv2.putText(mask_bgr,color_name,(10, 30),
                           cv2.FONT_HERSHEY_SIMPLEX,1,
                           (255, 255, 255),2)
-
-                mask_views.append(mask_bgr)
+            mask_views.append(mask_bgr)
 
             if mask_views:
 
@@ -163,9 +159,9 @@ def main():
 
             # -------------------------------------------------------------
             # Mostrar salida final
-            # -------------------------------------------------------------
+            # -------------------------------------------------------------data/RaspcamHQ_calib.json
 
-            cv2.imshow("Vision Test",cv2.cvtColor(output,cv2.COLOR_RGB2BGR))
+            cv2.imshow("Vision Test",output)
 
             key = cv2.waitKey(1) & 0xFF
 

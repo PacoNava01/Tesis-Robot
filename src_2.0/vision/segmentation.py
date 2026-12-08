@@ -180,7 +180,7 @@ def segment_color(frame_rgb: np.ndarray,color_config: HSVColorConfig,segmentatio
     if segmentation_config is None:
         segmentation_config = SegmentationConfig()
 
-    hsv = cv2.cvtColor(frame_rgb,cv2.COLOR_RGB2HSV)
+    hsv = cv2.cvtColor(frame_rgb,cv2.COLOR_BGR2HSV)
 
     mask = create_color_mask(hsv,color_config)
 

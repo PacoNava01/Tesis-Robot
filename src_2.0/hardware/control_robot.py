@@ -1,67 +1,45 @@
-from __future__ import annotations
 
-import logging
 import math
 import time
-from dataclasses import dataclass
-from typing import Optional
 
-from gpiozero import Motor, OutputDevice, Robot
+from gpiozero import Robot, Motor, OutputDevice
 
-
-# ============================================================
-# Logging
-# ============================================================
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(levelname)s] %(message)s",
-)
-
-logger = logging.getLogger(__name__)
-
-
-# ============================================================
-# Configuración
-# ============================================================
-
-@dataclass
-class ConfigRobot:
-    ancho_via_cm: float = 20.0
-
-    # Factor calibrado experimentalmente
-    factor_giro: float = 0.5
-    pwm_minimo_efectivo: float = 0.4
-    offset_compensacion: float = 0.2
-
-    # Modelo experimental de velocidad
-    pendiente_velocidad: float = 0.58
-    ordenada_velocidad: float = 15.53
-
-
-# ============================================================
-# Controlador principal
-# ============================================================
 
 class Carro:
+    """
+    Controlador para un robot diferencial con:
 
-    COEFICIENTES_COMPENSACION = (
-        0.9356779218031275,
-        -1.864449111530371,
-        1.1723900277729624,
-        -0.2070794160209165,
-    )
+    - Compensación polinómica del motor derecho.
+    - Gestión del pin STBY del driver.
+    - Estimación cinemática de velocidades reales.
+    """
+
+    COEFS = {
+        "a": 0.9356779218031275,
+        "b": -1.864449111530371,
+        "c": 1.1723900277729624,
+        "d": -0.2070794160209165,
+    }
 
     def __init__(
         self,
-        left_pins: tuple[int, int, int],
-        right_pins: tuple[int, int, int],
+        left_pins: tuple,
+        right_pins: tuple,
         stby_pin: int,
         invertir_stby: bool = False,
-        config: Optional[ConfigRobot] = None,
-    ) -> None:
-
-        self.config = config or ConfigRobot()
+    ):
+        """
+        Parameters
+        ----------
+        left_pins : tuple
+            Pines (IN1, IN2, PWM) del motor izquierdo.
+        right_pins : tuple
+            Pines (IN1, IN2, PWM) del motor derecho.
+        stby_pin : int
+            Pin STBY del driver.
+        invertir_stby : bool
+            True si STBY es activo en bajo.
+        """
 
         self.stby = OutputDevice(
             stby_pin,
@@ -82,38 +60,21 @@ class Carro:
             enable=right_pins[2],
         )
 
-        self.robot = Robot(
-            left=motor_izq,
-            right=motor_der,
-        )
+        self.robot = Robot(left=motor_izq, right=motor_der)
 
-    # ========================================================
+    # ============================================================
     # Context Manager
-    # ========================================================
+    # ============================================================
 
-    def __enter__(self) -> Carro:
+    def __enter__(self):
         return self
 
-    def __exit__(
-        self,
-        exc_type,
-        exc_val,
-        exc_tb,
-    ) -> bool:
-
-        if exc_type:
-            logger.error(
-                "Excepción no controlada: %s",
-                exc_val,
-            )
-
+    def __exit__(self, exc_type, exc_val, exc_tb):
         self.apagar_driver()
 
-        return False
-
-    # ========================================================
-    # Utilidades
-    # ========================================================
+    # ============================================================
+    # Métodos auxiliares
+    # ============================================================
 
     @staticmethod
     def _clamp(
@@ -121,160 +82,57 @@ class Carro:
         minimo: float = -1.0,
         maximo: float = 1.0,
     ) -> float:
-
+        """Limita un valor al rango permitido."""
         return max(minimo, min(maximo, valor))
 
-    @staticmethod
-    def _es_spin(
-        vel_izq: float,
-        vel_der: float,
-    ) -> bool:
+    def _compensacion(self, pwm: float) -> float:
+        """
+        Obtiene el factor de corrección polinómico
+        para el motor derecho.
+        """
 
-        return vel_izq * vel_der < 0
-
-    @staticmethod
-    def _normalizar_ruedas(
-        vel_izq: float,
-        vel_der: float,
-    ) -> tuple[float, float]:
-
-        escala = max(
-            abs(vel_izq),
-            abs(vel_der),
-            1.0,
+        a, b, c, d = (
+            self.COEFS[k] for k in ("a", "b", "c", "d")
         )
 
-        return (
-            vel_izq / escala,
-            vel_der / escala,
-        )
+        x = max(0.4, min(1.0, pwm))
+        error = a * x**3 + b * x**2 + c * x + d
 
-    # ========================================================
-    # Compensación
-    # ========================================================
+        return 1 - error
 
-    def _compensacion(
-        self,
-        pwm: float,
-    ) -> float:
-
-        a, b, c, d = self.COEFICIENTES_COMPENSACION
-
-        x = max(
-            self.config.pwm_minimo_efectivo,
-            min(1.0, pwm),
-        )
-
-        error = ((a * x + b) * x + c) * x + d
-
-        return 1.0 - error
-
-    def _compensar_derecho(
-        self,
-        velocidad: float,
-    ) -> float:
+    def _compensar_derecho(self, velocidad: float) -> float:
+        """Aplica compensación únicamente al motor derecho."""
 
         magnitud = abs(velocidad)
 
-        if magnitud < self.config.pwm_minimo_efectivo:
+        if magnitud < 0.4:
             return velocidad
 
         factor = self._compensacion(magnitud)
 
-        corregido = max(
-            0.0,
-            magnitud * factor - self.config.offset_compensacion,
-        )
+        return math.copysign(magnitud * factor - 0.2, velocidad)
 
-        return math.copysign(corregido, velocidad)
+    # ============================================================
+    # Cinemática
+    # ============================================================
 
-    def _velocidad_derecha_corregida(
-        self,
-        vel_izq: float,
-        vel_der: float,
-    ) -> float:
+    def _pwm_a_velocidad_fisica(self, pwm_norm: float) -> float:
+        """
+        Convierte PWM normalizado [-1, 1] a velocidad física [cm/s].
 
-        if self._es_spin(vel_izq, vel_der):
-            return self._clamp(vel_der)
+        Modelo experimental:
+            v = 0.58(PWM %) + 15.53
 
-        return self._clamp(
-            self._compensar_derecho(vel_der)
-        )
-
-    # ========================================================
-    # Cinemática y movimiento directo
-    # ========================================================
-
-    def mover(
-        self,
-        vel_izq: float,
-        vel_der: float,
-    ) -> None:
-        """Control directo de los motores mediante PWM normalizado."""
-
-        v_i = self._clamp(vel_izq)
-
-        v_d = self._velocidad_derecha_corregida(
-            vel_izq,
-            vel_der,
-        )
-
-        logger.debug(
-            "PWM -> Izq: %.3f Der: %.3f",
-            v_i,
-            v_d,
-        )
-
-        self.robot.left_motor.value = v_i
-        self.robot.right_motor.value = v_d
-
-    def conducir(
-        self,
-        v: float,
-        omega: float,
-    ) -> None:
-        """Control cinemático diferencial."""
-
-        vel_izq = (
-            v
-            - omega * self.config.factor_giro
-        )
-
-        vel_der = (
-            v
-            + omega * self.config.factor_giro
-        )
-
-        vel_izq, vel_der = self._normalizar_ruedas(
-            vel_izq,
-            vel_der,
-        )
-
-        self.mover(
-            vel_izq,
-            vel_der,
-        )
-
-    # ========================================================
-    # Estimación de velocidades del chasis
-    # ========================================================
-
-    def _pwm_a_velocidad_fisica(
-        self,
-        pwm_norm: float,
-    ) -> float:
+        Válido para PWM >= 40 %.
+        """
 
         magnitud = abs(pwm_norm)
 
-        if magnitud < self.config.pwm_minimo_efectivo:
+        if magnitud < 0.4:
             return 0.0
 
         pwm_porcentaje = magnitud * 100.0
-
-        velocidad = (
-            self.config.pendiente_velocidad * pwm_porcentaje
-            + self.config.ordenada_velocidad
-        )
+        velocidad = 0.58 * pwm_porcentaje + 15.53
 
         return math.copysign(velocidad, pwm_norm)
 
@@ -282,96 +140,189 @@ class Carro:
         self,
         vel_izq: float,
         vel_der: float,
-        ancho_via_cm: Optional[float] = None,
-    ) -> tuple[float, float]:
+        ancho_via_cm: float = 20.0,
+    ) -> tuple:
+        """
+        Estima las velocidades reales del robot.
 
-        ancho = (
-            ancho_via_cm
-            if ancho_via_cm is not None
-            else self.config.ancho_via_cm
-        )
+        Returns
+        -------
+        tuple
+            (v, omega)
+
+            v     : velocidad lineal [cm/s].
+            omega : velocidad angular [rad/s].
+        """
 
         v_i_pwm = self._clamp(vel_izq)
 
-        v_d_pwm = self._velocidad_derecha_corregida(vel_izq,vel_der)
+        if vel_izq * vel_der < 0:
+            v_d_pwm = self._clamp(vel_der)
+        else:
+            v_d_pwm = self._clamp(
+                self._compensar_derecho(vel_der)
+            )
 
         v_l = self._pwm_a_velocidad_fisica(v_i_pwm)
         v_r = self._pwm_a_velocidad_fisica(v_d_pwm)
 
-        velocidad_lineal = (v_l + v_r) / 2.0
+        v_centro = (v_l + v_r) / 2.0
+        omega = (v_r - v_l) / ancho_via_cm
 
-        velocidad_angular = (v_r - v_l) / ancho
+        return v_centro, omega
 
-        return (velocidad_lineal,velocidad_angular)
+    # ============================================================
+    # Movimiento
+    # ============================================================
 
-    # ========================================================
-    # API de alto nivel
-    # ========================================================
+    def mover(self, vel_izq: float, vel_der: float) -> None:
+        """Envía velocidades independientes a los motores."""
 
-    def avanzar(self,velocidad: float = 0.5) -> None:
+        v_i = self._clamp(vel_izq)
 
-        self.conducir(v=velocidad,omega=0.0)
+        # Rotación sobre el eje.
+        if vel_izq * vel_der < 0:
+            v_d = self._clamp(vel_der)
+        else:
+            v_d = self._clamp(
+                self._compensar_derecho(vel_der)
+            )
 
-    def retroceder(self,velocidad: float = 0.5) -> None:
+        self.robot.left_motor.value = v_i
+        self.robot.right_motor.value = v_d
 
-        self.conducir(v=-velocidad,omega=0.0)
+    def accion(self, tipo: str, velocidad: float = 0.5) -> None:
+        """Ejecuta acciones predefinidas."""
 
-    def girar_izquierda(self,velocidad: float = 0.6) -> None:
+        acciones = {
+            "avanzar": (velocidad, velocidad),
+            "retroceder": (-velocidad, -velocidad),
+            "izquierda": (-velocidad, velocidad),
+            "derecha": (velocidad, -velocidad),
+        }
 
-        self.conducir(v=0.0,omega=velocidad)
-
-    def girar_derecha(self,velocidad: float = 0.6) -> None:
-
-        self.conducir(v=0.0,omega=-velocidad)
+        if tipo in acciones:
+            vi, vd = acciones[tipo]
+            self.mover(vi, vd)
+        else:
+            print(f"Acción '{tipo}' no reconocida.")
 
     def detener(self) -> None:
+        """Detiene los motores."""
         self.robot.stop()
 
-    # ========================================================
-    # Ejecutores temporales
-    # ========================================================
-
-    def ejecutar(
-        self,
-        vel_izq: float,
-        vel_der: float,
-        duracion: float,
-    ) -> None:
-
-        self.mover(vel_izq, vel_der)
-        time.sleep(duracion)
-        self.detener()
-
-    def ejecutar_cinematico(
-        self,
-        v: float,
-        omega: float,
-        duracion: float,
-    ) -> None:
-
-        self.conducir(v, omega)
-        time.sleep(duracion)
-        self.detener()
-
-    # ========================================================
+    # ============================================================
     # Driver
-    # ========================================================
+    # ============================================================
 
     def activar_driver(self) -> None:
-
+        """Habilita el driver."""
         self.stby.on()
-        logger.info("Driver habilitado.")
 
     def apagar_driver(self) -> None:
-
+        """Apaga el driver de forma segura."""
         self.detener()
         self.stby.off()
-
-        logger.info("Driver apagado. Motores detenidos.")
+        print("\nDriver apagado. Motores detenidos.")
 
 
 # ============================================================
-# Ejemplo mínimo
+# Utilidades de interfaz
+# ============================================================
+
+def leer_velocidad(mensaje: str) -> float:
+    """Solicita una velocidad dentro del intervalo [-1, 1]."""
+
+    while True:
+        try:
+            valor = float(input(mensaje))
+
+            if -1.0 <= valor <= 1.0:
+                return valor
+
+            print("Valor fuera de rango [-1.0, 1.0]")
+
+        except ValueError:
+            print("Introduce un número válido.")
+
+
+def leer_flotante_positivo(mensaje: str) -> float:
+    """Solicita un número flotante positivo."""
+
+    while True:
+        try:
+            valor = float(input(mensaje))
+
+            if valor > 0:
+                return valor
+
+            print("Introduce un valor positivo.")
+
+        except ValueError:
+            print("Entrada no válida.")
+
+
+def menu_pruebas() -> tuple:
+    """Muestra el menú y recopila los parámetros de la prueba."""
+
+    print("\n========== MENÚ DE GIROS ==========")
+    print("1. Giro suave")
+    print("2. Giro medio")
+    print("3. Giro asimétrico")
+    print("4. Rotación (spin)")
+    print("===================================")
+
+    opcion = input("Selecciona opción (1-4): ")
+
+    acciones = {
+        "1": "suave",
+        "2": "medio",
+        "3": "asimetrico",
+        "4": "rotacion",
+    }
+
+    tipo = acciones.get(opcion)
+
+    if tipo is None:
+        return None, None, None, None
+
+    vel_izq = leer_velocidad("Velocidad izquierda [-1.0, 1.0]: ")
+    vel_der = leer_velocidad("Velocidad derecha [-1.0, 1.0]: ")
+    duracion = leer_flotante_positivo("Duración [s]: ")
+
+    return tipo, vel_izq, vel_der, duracion
+
+
+def ejecucion_giro(
+    carro: Carro,
+    tipo: str,
+    vel_izq: float,
+    vel_der: float,
+    duracion: float,
+) -> None:
+    """Ejecuta un movimiento de prueba."""
+
+    v, omega = carro.estimar_velocidades_chasis(
+        vel_izq,
+        vel_der,
+    )
+
+    print("\n--------------------------------")
+    print(f"Tipo de giro : {tipo}")
+    print(f"Motor Izq    : {vel_izq:.2f}")
+    print(f"Motor Der    : {vel_der:.2f}")
+    print(f"Duración     : {duracion:.2f} s")
+    print(f"Vel. lineal  : {v:.2f} cm/s")
+    print(f"Vel. angular : {omega:.2f} rad/s")
+    print("--------------------------------")
+
+    carro.mover(vel_izq, vel_der)
+    time.sleep(duracion)
+    carro.detener()
+
+
+# ============================================================
+# Programa principal
 # ============================================================
 
 if __name__ == "__main__":
@@ -381,19 +332,27 @@ if __name__ == "__main__":
     PIN_STBY = 24
 
     try:
-        with Carro(
-            PINES_IZQ,
-            PINES_DER,
-            PIN_STBY,
-        ) as carro:
+        with Carro(PINES_IZQ, PINES_DER, PIN_STBY) as carrito:
 
-            carro.avanzar(0.5)
-            time.sleep(2)
+            while True:
+                tipo, vel_izq, vel_der, duracion = menu_pruebas()
 
-            carro.girar_izquierda(0.6)
-            time.sleep(1)
+                if tipo is None:
+                    print("\nOpción inválida. Intenta nuevamente.")
+                    continue
 
-            carro.detener()
+                ejecucion_giro(
+                    carrito,
+                    tipo,
+                    vel_izq,
+                    vel_der,
+                    duracion,
+                )
+
+                seguir = input("\n¿Realizar otra prueba? (s/n): ")
+
+                if seguir.lower() != "s":
+                    break
 
     except KeyboardInterrupt:
-        logger.info("Interrumpido por el usuario.")
+        print("\nOperación interrumpida por el usuario.")
